@@ -1,9 +1,6 @@
 {
-    "mode": "exam",
-    "clients": {
-        "DESKTOP-OELNF3I": 1772710737.8326552,
-        "manasbholu": "online"
-    },
+    "mode": "lab",
+    "clients": {},
     "lab_allowed_apps": [
         "Code.exe",
         "chrome.exe"

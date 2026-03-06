@@ -1,10 +1,22 @@
-from flask import Flask, request
+from flask import Flask, request, jsonify
+from flask_cors import CORS
 import json
 import time
+import os
 
 app = Flask(__name__)
+CORS(app)
+
+import logging
+log = logging.getLogger('werkzeug')
+class PollingFilter(logging.Filter):
+    def filter(self, record):
+        return not any(x in record.getMessage() for x in ["GET /rules", "GET /logs", "GET /clients"])
+log.addFilter(PollingFilter())
+
 
 STATE_FILE = "state.json"
+LOGS_FILE = "logs.json"
 
 # A client is considered offline if no heartbeat received within this many seconds.
 # Should be a multiple of CHECK_INTERVAL on the agent side (which is 5s).
@@ -39,6 +51,28 @@ def read_state():
 def write_state(data):
     with open(STATE_FILE, "w") as f:
         json.dump(data, f, indent=4)
+
+# Initialize on boot: clear out stale clients from previous runs
+startup_state = read_state()
+startup_state["clients"] = {}
+write_state(startup_state)
+
+
+
+def read_logs():
+    if not os.path.exists(LOGS_FILE):
+        return []
+    try:
+        with open(LOGS_FILE, "r") as f:
+            return json.load(f)
+    except Exception:
+        return []
+
+
+def write_logs(logs):
+    with open(LOGS_FILE, "w") as f:
+        json.dump(logs, f, indent=4)
+
 
 
 def get_client_statuses(clients):
@@ -109,7 +143,13 @@ def clients():
     now = time.time()
 
     result = {}
+    clients_to_remove = []
+
     for name, last_seen in state["clients"].items():
+        if statuses[name] == "offline":
+            clients_to_remove.append(name)
+            continue
+            
         if isinstance(last_seen, (int, float)):
             seconds_ago = int(now - last_seen)
             result[name] = {
@@ -121,6 +161,12 @@ def clients():
                 "status": "online",
                 "last_seen_seconds_ago": None
             }
+
+    # Clean up offline clients from state entirely
+    if clients_to_remove:
+        for name in clients_to_remove:
+            state["clients"].pop(name, None)
+        write_state(state)
 
     return result
 
@@ -168,6 +214,39 @@ def set_rules():
 
     write_state(state)
     return {"status": "rules updated"}
+
+
+@app.route("/log", methods=["POST"])
+def receive_log():
+    data = request.json
+    pc_name = data.get("pc_name")
+    action = data.get("action")
+    details = data.get("details", "")
+
+    if not pc_name or not action:
+        return {"error": "pc_name and action required"}, 400
+
+    logs = read_logs()
+    
+    log_entry = {
+        "timestamp": time.time(),
+        "pc_name": pc_name,
+        "action": action,
+        "details": details
+    }
+    
+    logs.append(log_entry)
+    write_logs(logs)
+
+    return {"status": "logged"}
+
+
+@app.route("/logs")
+def get_logs():
+    logs = read_logs()
+    # Return latest logs first
+    logs.reverse()
+    return jsonify(logs)
 
 
 if __name__ == "__main__":
